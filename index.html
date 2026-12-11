@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CutCap</title>
+<style>
+:root{--bg:#101418;--panel:#1a2128;--fg:#eef3f6;--dim:#93a4b0;--accent:#35d0ba;--cut:#ff6b6b;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,Roboto,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+h1{margin:0 0 4px;font-size:26px}h2{font-size:15px;margin:0 0 10px}
+section{background:var(--panel);border-radius:12px;padding:14px;margin-top:12px}
+p{margin:6px 0;color:var(--dim)}
+button,select,input[type=text]{font:inherit;color:var(--fg);background:#26313b;border:1px solid #35434f;border-radius:8px;padding:9px 12px}
+button.main{background:var(--accent);color:#062521;border:0;font-weight:700;width:100%;padding:13px}
+button:disabled{opacity:.45}
+:focus-visible{outline:2px solid var(--accent)}
+canvas,#result{display:block;width:100%;max-height:60vh;object-fit:contain;background:#000;border-radius:8px}
+#source{position:fixed;width:2px;height:2px;opacity:.01;left:0;bottom:0;pointer-events:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+label{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:10px}
+label input[type=range]{width:58%;accent-color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;max-height:230px;overflow:auto}
+.chips button{padding:6px 9px}
+.chips .cut{text-decoration:line-through;border-color:var(--cut);color:var(--cut)}
+.chips .filler{border-color:#ffd166}
+.chips .sel{background:var(--accent);color:#062521}
+#status{min-height:22px;color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<h1>CutCap</h1>
+<p>Cuts silences, adds one-word captions, enhances. Your video stays on your phone.</p>
+
+<section>
+  <h2>Pick a video</h2>
+  <input type="file" id="file" accept="video/*">
+  <label>Captions
+    <select id="model">
+      <option value="onnx-community/whisper-base.en_timestamped">Better words (slower)</option>
+      <option value="onnx-community/whisper-tiny.en_timestamped">Faster</option>
+      <option value="">Off</option>
+    </select>
+  </label>
+  <p id="status" role="status"></p>
+</section>
+
+<div id="editor" hidden>
+  <section>
+    <canvas id="view"></canvas>
+    <div class="row"><button id="play">Play preview</button><span id="times"></span></div>
+  </section>
+
+  <section>
+    <h2>Silences</h2>
+    <label>Cut pauses longer than <input type="range" id="minGap" min="0.2" max="1.5" step="0.05" value="0.45"></label>
+    <label>Treat as silence (more →) <input type="range" id="sens" min="0.03" max="0.4" step="0.01" value="0.12"></label>
+    <p>Red crossed out = removed. Tap to keep or cut.</p>
+    <div class="chips" id="segments"></div>
+  </section>
+
+  <section>
+    <h2>Words</h2>
+    <p id="wordHelp">Captions are not ready yet.</p>
+    <div class="chips" id="words"></div>
+    <div id="wordTools" hidden>
+      <div class="row"><input type="text" id="wordText" aria-label="Fix the selected word"></div>
+      <div class="row"><button id="wordCut">Cut from video</button><button id="wordHide">Hide caption</button></div>
+    </div>
+    <div class="row"><button id="fillers" hidden>Cut all um / uh</button><button id="retry" hidden>Try captions again</button></div>
+  </section>
+
+  <section>
+    <h2>Caption style</h2>
+    <label>Size <input type="range" id="size" min="4" max="18" step="0.5" value="10"></label>
+    <label>Height on screen <input type="range" id="pos" min="10" max="90" value="72"></label>
+    <label>Text color <input type="color" id="color" value="#ffffff"></label>
+    <label>Outline color <input type="color" id="outline" value="#000000"></label>
+    <label>ALL CAPS <input type="checkbox" id="caps" checked></label>
+  </section>
+
+  <section>
+    <h2>Enhance</h2>
+    <label>Brightness <input type="range" id="bright" min="80" max="130" value="105"></label>
+    <label>Contrast <input type="range" id="contrast" min="80" max="140" value="110"></label>
+    <label>Color <input type="range" id="sat" min="60" max="160" value="115"></label>
+    <label>Louder, cleaner voice <input type="checkbox" id="voice" checked></label>
+  </section>
+
+  <section>
+    <h2>Export</h2>
+    <label>Quality
+      <select id="quality"><option value="720">720p (safer)</option><option value="1080">1080p</option></select>
+    </label>
+    <p>Export takes about as long as the final video. Keep this screen open.</p>
+    <button class="main" id="export">Export video</button>
+    <video id="result" controls playsinline hidden></video>
+    <div class="row"><a id="download" hidden><button>Save to phone</button></a></div>
+  </section>
+</div>
+<video id="source" playsinline preload="auto"></video>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('source'), canvas = $('view'), ctx = canvas.getContext('2d');
+const FILLERS = /^(u+m+|u+h+|u+hm+|e+r+m*|a+h+|h+m+|mm+)$/i;
+let duration = 0, levels = [], segments = [], words = [], selected = -1;
+let samples16k = null, worker = null, audio = null, mode = 'idle', rec = null, seeking = false;
+const status = t => $('status').textContent = t;
+const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+/* ---------- load ---------- */
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  stop(); $('editor').hidden = true; words = []; selected = -1;
+  if (worker) { worker.terminate(); worker = null; }
+  try {
+    status('Reading video…');
+    video.src = URL.createObjectURL(file);
+    await new Promise((ok, no) => { video.onloadeddata = ok; video.onerror = () => no(new Error('This video format will not open. Try an MP4.')); });
+    status('Finding silences…');
+    const ac = new AudioContext();
+    let buf;
+    try { buf = await ac.decodeAudioData(await file.arrayBuffer()); }
+    catch { throw new Error('Could not read the sound. Does this video have audio?'); }
+    finally { ac.close(); }
+    duration = Number.isFinite(video.duration) ? Math.min(video.duration, buf.duration) : buf.duration;
+    const off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000);
+    const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+    samples16k = (await off.startRendering()).getChannelData(0);
+    levels = [];
+    for (let i = 0; i < samples16k.length; i += 320) { // 20 ms windows
+      let sum = 0, n = Math.min(320, samples16k.length - i);
+      for (let j = 0; j < n; j++) sum += samples16k[i + j] ** 2;
+      levels.push(Math.sqrt(sum / n));
+    }
+    findSilences();
+    sizeCanvas();
+    $('editor').hidden = false;
+    video.currentTime = 0.01;
+    renderWords();
+    transcribe();
+  } catch (err) { status(err.message); }
+};
+
+function sizeCanvas() {
+  const short = Math.min(video.videoWidth, video.videoHeight) || 720;
+  const k = Math.min(1, Number($('quality').value) / short);
+  canvas.width = Math.round((video.videoWidth || 720) * k / 2) * 2;
+  canvas.height = Math.round((video.videoHeight || 1280) * k / 2) * 2;
+}
+$('quality').onchange = sizeCanvas;
+
+/* ---------- silences ---------- */
+function findSilences() {
+  const sorted = [...levels].sort((a, b) => a - b);
+  const loud = sorted[Math.floor(sorted.length * 0.95)] || 0;
+  const limit = loud * Number($('sens').value);
+  const min = Number($('minGap').value), pad = 0.1;
+  const gaps = [];
+  let start = null;
+  for (let i = 0; i <= levels.length; i++) {
+    const quiet = i < levels.length && levels[i] <= limit;
+    if (quiet && start === null) start = i * 0.02;
+    if (!quiet && start !== null) {
+      const end = Math.min(i * 0.02, duration);
+      if (end - start >= min) {
+        const a = start < 0.05 ? 0 : start + pad, b = end > duration - 0.05 ? duration : end - pad;
+        if (b - a > 0.08) gaps.push([a, b]);
+      }
+      start = null;
+    }
+  }
+  segments = [];
+  let at = 0;
+  for (const [a, b] of gaps) {
+    if (a > at) segments.push({ s: at, e: a, quiet: false, cut: false });
+    segments.push({ s: a, e: b, quiet: true, cut: true });
+    at = b;
+  }
+  if (at < duration) segments.push({ s: at, e: duration, quiet: false, cut: false });
+  renderSegments();
+}
+$('minGap').onchange = $('sens').onchange = () => { stop(); findSilences(); };
+
+function keepRanges() {
+  const cuts = [...segments.filter(x => x.cut), ...words.filter(w => w.cut)].sort((a, b) => a.s - b.s);
+  const out = [];
+  let at = 0;
+  for (const c of cuts) {
+    if (c.s - at > 0.08) out.push([at, c.s]);
+    at = Math.max(at, c.e);
+  }
+  if (duration - at > 0.08) out.push([at, duration]);
+  return out;
+}
+function showTimes() {
+  const len = keepRanges().reduce((t, [a, b]) => t + b - a, 0);
+  $('times').textContent = clock(duration) + ' → ' + clock(len);
+}
+function renderSegments() {
+  $('segments').replaceChildren(...segments.map(seg => {
+    const b = document.createElement('button');
+    b.textContent = (seg.quiet ? 'pause ' : 'talk ') + clock(seg.s) + ' · ' + (seg.e - seg.s).toFixed(1) + 's';
+    b.className = seg.cut ? 'cut' : '';
+    b.onclick = () => { stop(); seg.cut = !seg.cut; video.currentTime = seg.s; renderSegments(); };
+    return b;
+  }));
+  showTimes();
+}
+
+/* ---------- captions ---------- */
+const workerCode = `
+self.onmessage = async ({ data }) => {
+  try {
+    const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
+    env.allowLocalModels = false;
+    const asr = await pipeline('automatic-speech-recognition', data.model, {
+      device: 'wasm', dtype: 'q8',
+      progress_callback: p => { if (p.status === 'progress') self.postMessage({ note: 'Downloading caption model (first time only): ' + Math.round(p.progress) + '%' }); }
+    });
+    self.postMessage({ note: 'Listening to your video… this can take a few minutes.' });
+    const out = await asr(data.audio, { return_timestamps: 'word', chunk_length_s: 30, stride_length_s: 5 });
+    self.postMessage({ chunks: out.chunks });
+  } catch (err) { self.postMessage({ error: String(err && err.message || err) }); }
+};`;
+
+function transcribe() {
+  const model = $('model').value;
+  $('retry').hidden = true;
+  if (!model) { status('Ready. Captions are off.'); return; }
+  if (worker) worker.terminate();
+  const fail = msg => { status('Captions failed: ' + msg + ' Silence cut and export still work.'); $('retry').hidden = false; };
+  status('Starting captions…');
+  worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' })), { type: 'module' });
+  worker.onerror = () => fail('the caption engine could not start.');
+  worker.onmessage = ({ data }) => {
+    if (data.note) status(data.note);
+    if (data.error) fail(data.error);
+    if (data.chunks) {
+      words = data.chunks.map(c => {
+        const s = c.timestamp[0], e = c.timestamp[1] ?? s + 0.4;
+        return { text: c.text.trim(), s, e: Math.min(Math.max(e, s + 0.05), duration), cut: false, hide: false };
+      }).filter(w => w.text && w.s < duration && !/^[\[(]/.test(w.text));
+      status('Ready. Check the words, then export.');
+      renderWords(); showTimes();
+    }
+  };
+  worker.postMessage({ model, audio: samples16k });
+}
+$('retry').onclick = transcribe;
+$('model').onchange = () => { if (samples16k && mode === 'idle') { words = []; selected = -1; renderWords(); showTimes(); transcribe(); } };
+
+const isFiller = w => FILLERS.test(w.text.replace(/[^a-z]/gi, ''));
+function renderWords() {
+  $('words').replaceChildren(...words.map((w, i) => {
+    const b = document.createElement('button');
+    b.textContent = w.text;
+    b.className = [w.cut || w.hide ? 'cut' : '', isFiller(w) ? 'filler' : '', i === selected ? 'sel' : ''].join(' ');
+    b.onclick = () => { stop(); selected = i; video.currentTime = w.s + 0.01; renderWords(); };
+    return b;
+  }));
+  const w = words[selected];
+  $('wordTools').hidden = !w;
+  if (w) {
+    $('wordText').value = w.text;
+    $('wordCut').textContent = w.cut ? 'Put back in video' : 'Cut from video';
+    $('wordHide').textContent = w.hide ? 'Show caption' : 'Hide caption';
+  }
+  $('wordHelp').textContent = words.length ? 'Tap a word to fix or cut it. Some um / uh may be missed.' : 'Captions are not ready yet.';
+  $('fillers').hidden = !words.some(isFiller);
+}
+$('wordText').oninput = e => { words[selected].text = e.target.value; $('words').children[selected].textContent = e.target.value; };
+$('wordCut').onclick = () => { stop(); words[selected].cut = !words[selected].cut; renderWords(); showTimes(); };
+$('wordHide').onclick = () => { words[selected].hide = !words[selected].hide; renderWords(); };
+$('fillers').onclick = () => { stop(); words.forEach(w => { if (isFiller(w)) w.cut = true; }); renderWords(); showTimes(); };
+
+/* ---------- drawing ---------- */
+function draw() {
+  const W = canvas.width, H = canvas.height, t = video.currentTime;
+  ctx.filter = `brightness(${$('bright').value}%) contrast(${$('contrast').value}%) saturate(${$('sat').value}%)`;
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.filter = 'none';
+  let word = null;
+  for (let i = 0; i < words.length; i++) {
+    const next = words[i + 1];
+    const until = Math.min(next ? next.s : duration, words[i].e + 0.3);
+    if (t >= words[i].s && t < until) { word = words[i]; break; }
+  }
+  if (!word || word.hide || word.cut) return;
+  const text = $('caps').checked ? word.text.toUpperCase() : word.text;
+  let size = Math.min(W, H) * $('size').value / 100;
+  ctx.font = `900 ${size}px system-ui, Roboto, sans-serif`;
+  const wide = ctx.measureText(text).width;
+  if (wide > W * 0.92) { size *= W * 0.92 / wide; ctx.font = `900 ${size}px system-ui, Roboto, sans-serif`; }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.lineWidth = size * 0.18; ctx.strokeStyle = $('outline').value; ctx.fillStyle = $('color').value;
+  const y = H * $('pos').value / 100;
+  ctx.strokeText(text, W / 2, y); ctx.fillText(text, W / 2, y);
+}
+
+/* ---------- audio ---------- */
+function setupAudio() {
+  if (audio) return;
+  const ac = new AudioContext();
+  const src = ac.createMediaElementSource(video);
+  const high = new BiquadFilterNode(ac, { type: 'highpass', frequency: 90 });
+  const comp = new DynamicsCompressorNode(ac, { threshold: -24, ratio: 4, attack: 0.005, release: 0.2 });
+  const boost = new GainNode(ac, { gain: 1.5 });
+  const limit = new DynamicsCompressorNode(ac, { threshold: -3, knee: 0, ratio: 20, attack: 0.002, release: 0.1 });
+  const gate = new GainNode(ac);
+  const out = ac.createMediaStreamDestination();
+  high.connect(comp).connect(boost).connect(limit);
+  gate.connect(ac.destination); gate.connect(out);
+  audio = { ac, src, high, limit, gate, out };
+  routeVoice();
+}
+function routeVoice() {
+  if (!audio) return;
+  audio.src.disconnect(); audio.limit.disconnect();
+  if ($('voice').checked) { audio.src.connect(audio.high); audio.limit.connect(audio.gate); }
+  else audio.src.connect(audio.gate);
+}
+$('voice').onchange = routeVoice;
+
+/* ---------- playback and export ---------- */
+function jump(time) {
+  return new Promise(ok => {
+    if (Math.abs(video.currentTime - time) < 0.01) return ok();
+    video.addEventListener('seeked', ok, { once: true });
+    video.currentTime = time;
+  });
+}
+
+async function run(kind) {
+  const ranges = keepRanges();
+  if (!ranges.length) { status('Everything is cut. Put something back first.'); return; }
+  setupAudio(); await audio.ac.resume();
+  mode = kind; seeking = true;
+  let index = 0;
+  if (kind === 'preview') {
+    const found = ranges.findIndex(r => video.currentTime < r[1] - 0.1);
+    index = Math.max(found, 0);
+  }
+  const from = kind === 'preview' ? Math.max(ranges[index][0], video.currentTime < ranges[index][1] - 0.1 ? video.currentTime : 0) : ranges[0][0];
+  await jump(from);
+  if (mode !== kind) return;
+  draw();
+  if (kind === 'export') startRecorder();
+  await video.play();
+  if (rec && rec.state === 'paused') rec.resume();
+  seeking = false;
+  $('play').textContent = 'Pause';
+
+  const step = async () => {
+    if (mode !== kind) return;
+    if (!seeking && (video.currentTime >= ranges[index][1] || video.ended)) {
+      seeking = true;
+      if (rec) rec.pause();
+      audio.gate.gain.value = 0;
+      video.pause();
+      index++;
+      if (index >= ranges.length) { finish(); return; }
+      await jump(ranges[index][0]);
+      if (mode !== kind) return;
+      draw();
+      await video.play();
+      audio.gate.gain.value = 1;
+      if (rec) rec.resume();
+      seeking = false;
+    }
+    if (!seeking) {
+      draw();
+      if (kind === 'export') status('Exporting… ' + Math.round(100 * video.currentTime / duration) + '%');
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function startRecorder() {
+  const types = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  const type = types.find(t => MediaRecorder.isTypeSupported(t));
+  const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...audio.out.stream.getAudioTracks()]);
+  const parts = [];
+  const r = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: $('quality').value === '1080' ? 10e6 : 6e6 });
+  r.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+  r.onstop = () => {
+    stream.getVideoTracks().forEach(t => t.stop());
+    if (r.cancelled) return;
+    const blob = new Blob(parts, { type: r.mimeType });
+    const url = URL.createObjectURL(blob);
+    $('result').src = url; $('result').hidden = false;
+    $('download').href = url;
+    $('download').download = 'cutcap.' + (r.mimeType.includes('mp4') ? 'mp4' : 'webm');
+    $('download').hidden = false;
+    status('Done. Watch it below, then save it.');
+    $('result').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  r.start(1000);
+  rec = r;
+}
+
+function finish() {
+  if (rec) { rec.resume(); rec.stop(); rec = null; }
+  stop();
+}
+function stop() {
+  if (rec) { rec.cancelled = true; rec.stop(); rec = null; status('Export cancelled.'); }
+  mode = 'idle'; seeking = false;
+  video.pause();
+  if (audio) audio.gate.gain.value = 1;
+  $('play').textContent = 'Play preview';
+  $('export').disabled = false;
+}
+$('play').onclick = () => mode === 'idle' ? run('preview') : stop();
+$('export').onclick = async () => {
+  stop(); sizeCanvas(); $('export').disabled = true;
+  $('result').hidden = true; $('download').hidden = true;
+  canvas.scrollIntoView({ block: 'center' });
+  let lock; try { lock = await navigator.wakeLock.request('screen'); } catch {}
+  run('export').catch(e => { stop(); status('Export failed: ' + e.message); });
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && mode === 'export') { stop(); status('Export stopped because you left the screen. Tap Export again.'); }
+});
+// keep the still preview up to date while paused
+video.addEventListener('seeked', () => { if (mode === 'idle') draw(); });
+['size', 'pos', 'color', 'outline', 'caps', 'bright', 'contrast', 'sat', 'wordText'].forEach(id => $(id).addEventListener('input', () => { if (mode === 'idle') draw(); }));
+</script>
+</body>
+</html>
