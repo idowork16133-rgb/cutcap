@@ -1,0 +1,960 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0e1216">
+<title>CutCap</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Bangers&family=Montserrat:wght@900&family=Poppins:wght@800&family=Comic+Neue:wght@700&display=swap">
+<style>
+:root{--bg:#0e1216;--panel:#192027;--btn:#252f39;--line:#364552;--fg:#eef3f6;--dim:#93a4b0;--accent:#35d0ba;--cut:#ff6b6b;color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,Roboto,sans-serif}
+main{max-width:520px;margin:auto;padding:0 12px 30px}
+header{display:flex;justify-content:space-between;align-items:center;padding:10px 2px}
+h1{margin:0;font-size:22px}h2{font-size:14px;margin:16px 0 4px}
+p{margin:8px 0;color:var(--dim)}
+button,select,input[type=text],.pick{font:inherit;color:var(--fg);background:var(--btn);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
+button.main,.pick.main{display:block;width:100%;text-align:center;background:var(--accent);color:#052420;border:0;font-weight:700;padding:14px;margin-top:10px}
+button.on{background:var(--accent);color:#052420;border-color:var(--accent)}
+button:disabled{opacity:.45}
+:focus-visible{outline:2px solid var(--accent)}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+.card{background:var(--panel);border-radius:12px;padding:14px;margin-top:10px}
+#stage{position:sticky;top:0;z-index:5;background:var(--bg);padding:4px 0 8px}
+#view{display:block;max-width:100%;max-height:36vh;margin:auto;background:#000;border-radius:10px;touch-action:none}
+#timeline{display:block;width:100%;height:46px;margin-top:8px;border-radius:8px;background:var(--panel);touch-action:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.grow{flex:1}
+nav{display:flex;gap:4px;margin-top:6px}
+nav button{flex:1;padding:8px 0;font-size:13px}
+.swatches{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.sw{width:30px;height:30px;padding:0;border-radius:50%;border:2px solid var(--line)}
+.sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--accent)}
+label{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:12px}
+label input[type=range]{width:58%;accent-color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;max-height:240px;overflow:auto;margin-top:8px}
+.chips button{padding:6px 9px}
+.chips .cut{text-decoration:line-through;border-color:var(--cut);color:var(--cut)}
+.chips .filler{border-color:#ffd166}
+.chips .sel{background:var(--accent);color:#052420}
+#status{color:var(--accent);min-height:20px;margin:6px 2px}
+#details{font:12px/1.4 monospace;white-space:pre-wrap;word-break:break-all;user-select:all}
+progress{width:100%;height:10px;accent-color:var(--accent)}
+#source{position:fixed;width:2px;height:2px;opacity:.01;left:0;bottom:0;pointer-events:none}
+#result{width:100%;max-height:60vh;background:#000;border-radius:10px;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+<header><h1>CutCap</h1><label class="pick" id="newVideo" hidden style="margin:0">New video<input type="file" accept="video/*,.mp4,.mov,.mkv,.webm" class="file"></label></header>
+
+<div id="start" class="card">
+  <p>Give it a video. It cuts the silences, writes one-word captions and enhances the picture. You check it, then export. Your video stays on your phone.</p>
+  <label>Captions
+    <select id="model">
+      <option value="onnx-community/whisper-base.en_timestamped">Better words (slower)</option>
+      <option value="onnx-community/whisper-tiny.en_timestamped">Faster</option>
+      <option value="">Off</option>
+    </select>
+  </label>
+  <label class="pick main">Choose video<input type="file" accept="video/*,.mp4,.mov,.mkv,.webm" class="file"></label>
+</div>
+<p id="status" role="status"></p>
+<div id="problem" class="card" hidden>
+  <p id="advice"></p>
+  <div id="details"></div>
+  <div class="row"><button id="copy">Copy details</button></div>
+</div>
+
+<div id="editor" hidden>
+  <div id="stage">
+    <canvas id="view"></canvas>
+    <canvas id="timeline" aria-label="Timeline. Tap to jump."></canvas>
+    <div class="row"><button id="play">Play</button><span id="times" class="grow"></span><button id="compare">Hold: original</button></div>
+    <nav id="tabs">
+      <button data-tab="cut" class="on">Cut</button><button data-tab="words">Words</button><button data-tab="style">Style</button><button data-tab="motion">Motion</button><button data-tab="look">Look</button><button data-tab="out">Export</button>
+    </nav>
+  </div>
+
+  <div class="card" data-panel="cut">
+    <h2>Silence removal</h2>
+    <div class="row" id="cutPresets"><button data-v="0.8,0.08,0.15">Gentle</button><button data-v="0.45,0.12,0.1">Normal</button><button data-v="0.25,0.14,0.06">Tight</button></div>
+    <label>Cut pauses longer than <input type="range" id="minGap" min="0.2" max="1.5" step="0.05" value="0.45"></label>
+    <label>Treat as silence (more →) <input type="range" id="sens" min="0.03" max="0.4" step="0.01" value="0.12"></label>
+    <label>Breathing room <input type="range" id="pad" min="0.02" max="0.3" step="0.01" value="0.1"></label>
+    <p>Red = removed. Tap a part to keep or cut it.</p>
+    <div class="chips" id="segments"></div>
+    <h2>Cut a mistake or retake</h2>
+    <p>Tap the timeline where it starts, press Mark start. Tap where it ends, press Cut to here.</p>
+    <div class="row"><button id="markIn">Mark start</button><button id="markOut" disabled>Cut to here</button></div>
+    <div class="chips" id="manual"></div>
+    <label>Speed <select id="speed"><option value="1">1x</option><option value="1.1">1.1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option></select></label>
+  </div>
+
+  <div class="card" data-panel="words" hidden>
+    <p id="wordHelp"></p>
+    <div class="chips" id="words"></div>
+    <div id="wordTools" hidden>
+      <div class="row"><input type="text" id="wordText" class="grow" aria-label="Fix the selected word"></div>
+      <div class="row"><button id="wordCut"></button><button id="wordHide"></button><button id="earlier">Show earlier</button><button id="later">Show later</button></div>
+    </div>
+    <div class="row"><button id="fillers">Cut all um / uh</button><button id="retry">Make captions again</button></div>
+  </div>
+
+  <div class="card" data-panel="style" hidden>
+    <p>Drag the caption or the title on the picture to move them.</p>
+    <div class="row" id="stylePresets"><button data-p="example">Like the example</button><button data-p="classic">Classic</button><button data-p="yellow">Yellow pop</button><button data-p="box">Boxed</button><button data-p="neon">Neon</button><button data-p="clean">Clean</button></div>
+    <h2>Captions</h2>
+    <label>Show captions <input type="checkbox" id="showCaps" checked></label>
+    <label>Font <select id="font" class="keep"><option>Montserrat</option><option>Anton</option><option>Poppins</option><option>Bangers</option><option value="system-ui">Phone font</option></select></label>
+    <label>Words on screen <select id="count" class="keep"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+    <label>Animation <select id="anim" class="keep"><option value="pop">Pop</option><option value="rise">Slide up</option><option value="none">None</option></select></label>
+    <label>Size <input type="range" id="size" class="keep" min="4" max="20" step="0.5" value="8.5"></label>
+    <label>Left / right <input type="range" id="posX" class="keep" min="0" max="100" value="50"></label>
+    <label>Up / down <input type="range" id="pos" class="keep" min="0" max="100" value="50"></label>
+    <label>Text color <input type="color" id="color" class="keep" value="#f7de66"></label>
+    <label>Outline / box color <input type="color" id="outline" class="keep" value="#000000"></label>
+    <label>Outline thickness <input type="range" id="stroke" class="keep" min="0" max="30" value="14"></label>
+    <label>Box behind text <input type="checkbox" id="box" class="keep"></label>
+    <label>Glow <input type="checkbox" id="glow" class="keep"></label>
+    <label>Soft shadow <input type="checkbox" id="shadow" class="keep" checked></label>
+    <label>ALL CAPS <input type="checkbox" id="caps" class="keep" checked></label>
+    <h2>Title at the top</h2>
+    <input type="text" id="titleText" placeholder="Type a title (empty = no title)" style="width:100%" aria-label="Title">
+    <label>Font <select id="titleFont" class="keep"><option>Comic Neue</option><option>Poppins</option><option>Montserrat</option><option>Anton</option><option value="system-ui">Phone font</option></select></label>
+    <label>Size <input type="range" id="titleSize" class="keep" min="3" max="14" step="0.5" value="8"></label>
+    <label>Up / down <input type="range" id="titleY" class="keep" min="3" max="45" value="11"></label>
+    <label>Color <input type="color" id="titleColor" class="keep" value="#ffffff"></label>
+  </div>
+
+  <div class="card" data-panel="motion" hidden>
+    <h2>Frame</h2>
+    <label>Output shape <select id="shape" class="keep"><option value="0">Same as video</option><option value="0.5625">9:16 Shorts / Reels</option><option value="1">1:1 Square</option><option value="1.7778">16:9 Wide</option></select></label>
+    <label>Layout <select id="layout" class="keep"><option value="fill">Fill the screen</option><option value="card">Card on black (like the example)</option></select></label>
+    <div id="cardOpts" hidden>
+      <label>Card shape <select id="cardShape" class="keep"><option value="0.8">4:5 (like the example)</option><option value="1">Square</option><option value="0">Same as video</option></select></label>
+      <label>Card height on screen <input type="range" id="cardY" class="keep" min="30" max="70" value="50"></label>
+    </div>
+    <label>Move crop left / right <input type="range" id="frameX" class="keep" min="0" max="100" value="50"></label>
+    <h2>Camera movement</h2>
+    <label>Movement <select id="motion" class="keep"><option value="push">Slow push-in</option><option value="punch">Quick punch-in</option><option value="off">Off</option></select></label>
+    <div class="row"><button id="pick">Tap the face</button><button id="pickReset">Clear</button></div>
+    <p id="focusInfo"></p>
+    <label>Zoom amount <input type="range" id="pushAmt" class="keep" min="0" max="40" value="15"></label>
+    <label>Glide time (seconds) <input type="range" id="glide" class="keep" min="1" max="8" step="0.5" value="3"></label>
+    <label>Slide left / right <input type="range" id="slide" class="keep" min="0" max="20" value="6"></label>
+    <label>Lean toward the face <input type="range" id="drift" class="keep" min="0" max="100" value="60"></label>
+    <label>Alternate wide and close <input type="checkbox" id="alt" class="keep" checked></label>
+    <p>Each kept section is one shot. The camera moves inside it, and the cut hides the reset.</p>
+  </div>
+
+  <div class="card" data-panel="look" hidden>
+    <div class="row"><button id="auto">Auto enhance</button></div>
+    <div class="row" id="looks"><button data-l="none">Original</button><button data-l="crisp">Crisp</button><button data-l="warm">Warm</button><button data-l="cool">Cool</button><button data-l="film">Cinema</button><button data-l="bw">B&amp;W</button></div>
+    <label>Brightness <input type="range" id="bright" class="keep" min="80" max="130" value="104"></label>
+    <label>Contrast <input type="range" id="contrast" class="keep" min="80" max="140" value="108"></label>
+    <label>Color <input type="range" id="sat" class="keep" min="0" max="160" value="112"></label>
+    <label>Warmth <input type="range" id="warm" class="keep" min="-50" max="50" value="0"></label>
+    <label>Sharpness <input type="range" id="sharp" class="keep" min="0" max="100" value="35"></label>
+    <label>Soften skin and noise <input type="range" id="smooth" class="keep" min="0" max="100" value="0"></label>
+    <label>Dark edges <input type="range" id="vignette" class="keep" min="0" max="100" value="0"></label>
+    <h2>Sound</h2>
+    <label>Louder, cleaner voice <input type="checkbox" id="voice" class="keep" checked></label>
+    <div class="row"><label class="pick" style="margin:0">Add music<input type="file" id="musicFile" accept="audio/*"></label><button id="noMusic" hidden>Remove music</button></div>
+    <label>Music volume <input type="range" id="musicVol" min="0" max="60" value="15"></label>
+  </div>
+
+  <div class="card" data-panel="out" hidden>
+    <label>Quality <select id="quality"><option value="720">720p (safer)</option><option value="1080">1080p</option></select></label>
+    <p>Export takes about as long as the final video. Keep this screen open.</p>
+    <button class="main" id="export">Export video</button>
+    <progress id="bar" max="1" value="0" hidden></progress>
+    <video id="result" controls playsinline hidden></video>
+    <a id="download" hidden><button class="main">Save to phone</button></a>
+    <div class="row"><button id="share" hidden>Share</button><button id="srt">Save captions file (.srt)</button></div>
+  </div>
+</div>
+<video id="source" playsinline preload="auto"></video>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('source'), view = $('view'), ctx = view.getContext('2d'), line = $('timeline');
+const FILLERS = /^(u+m+|u+h+|u+hm+|e+r+m*|a+h+|h+m+|mm+)$/i;
+let duration = 0, levels = [], samples = null, segments = [], manual = [], words = [], selected = -1, mark = null;
+let worker = null, audio = null, mode = 'idle', token = 0, rec = null, original = false;
+let focus = null, picking = false, pickMap = null, keepCache = null, tab = 'cut', drag = null;
+const hit = { cap: null, title: null };
+let fileKey = '', videoUrl = '', resultUrl = '', resultFile = null, music = null, lock = null, loadId = 0;
+const status = t => $('status').textContent = t;
+const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+const val = id => Number($(id).value);
+const el = (tag, props) => Object.assign(document.createElement(tag), props);
+const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+
+/* ---------- loading ---------- */
+function tryVideo(url) {
+  return new Promise(resolve => {
+    const done = why => { clearTimeout(timer); video.onloadeddata = video.onerror = null; resolve(why); };
+    const timer = setTimeout(() => done(video.readyState >= 1 && video.videoWidth ? '' : 'timed out'), 20000);
+    video.onloadeddata = () => done(video.videoWidth ? '' : 'no picture could be decoded');
+    video.onerror = () => done('error ' + (video.error?.code ?? '?') + ' ' + (video.error?.message || ''));
+    video.src = url; video.load();
+  });
+}
+function findCodecs(bytes) {
+  const found = [];
+  for (const name of ['avc1', 'avc3', 'hvc1', 'hev1', 'dvh1', 'av01', 'vp09', 'mp4v', 's263']) {
+    const c = [...name].map(x => x.charCodeAt(0));
+    for (let i = bytes.indexOf(c[0]); i !== -1; i = bytes.indexOf(c[0], i + 1)) {
+      if (bytes[i + 1] === c[1] && bytes[i + 2] === c[2] && bytes[i + 3] === c[3]) { found.push(name); break; }
+    }
+  }
+  return found.join(', ') || 'unknown';
+}
+function showProblem(advice, file, extra) {
+  $('problem').hidden = false;
+  $('advice').textContent = advice;
+  $('details').textContent = [`name: ${file.name}`, `type: ${file.type || 'none'}`, `size: ${(file.size / 1e6).toFixed(1)} MB`, extra, navigator.userAgent].join('\n');
+}
+$('copy').onclick = () => navigator.clipboard.writeText($('details').textContent).then(() => status('Copied.'), () => status('Press and hold the text to copy it.'));
+
+async function load(file) {
+  const id = ++loadId;
+  stop(); $('editor').hidden = true; $('problem').hidden = true; $('start').hidden = false;
+  $('result').hidden = $('download').hidden = $('share').hidden = true;
+  if (worker) { worker.terminate(); worker = null; }
+  words = []; manual = []; segments = []; levels = []; samples = null; selected = -1; mark = null; duration = 0;
+  focus = null; picking = false; keepCache = null; $('titleText').value = ''; $('pick').textContent = 'Tap the face';
+  $('markOut').disabled = true;
+  try {
+    status('Reading video…');
+    URL.revokeObjectURL(videoUrl);
+    videoUrl = URL.createObjectURL(file);
+    let why = await tryVideo(videoUrl), bytes = null;
+    if (why) {
+      // Some phone pickers hand Chrome a file it cannot stream. Reading it fully into memory gets around that.
+      status('Trying another way to open it…');
+      try { bytes = await file.arrayBuffer(); }
+      catch (e) {
+        showProblem('Chrome was not allowed to read this file. Download it to your phone first (not just in cloud Photos), then pick it from Files → Downloads.', file, 'read: ' + e.message);
+        throw new Error('Could not read the file.');
+      }
+      URL.revokeObjectURL(videoUrl);
+      videoUrl = URL.createObjectURL(new Blob([bytes], { type: file.type === 'video/webm' ? 'video/webm' : 'video/mp4' }));
+      const second = await tryVideo(videoUrl);
+      if (second) {
+        const codecs = findCodecs(new Uint8Array(bytes));
+        const hevc = /hvc1|hev1|dvh1/.test(codecs);
+        showProblem(hevc
+          ? 'This MP4 uses HEVC (H.265), which your Chrome could not play. In your camera settings turn off "high efficiency video" or HEVC / H.265 and record again, or convert this one to H.264.'
+          : 'Chrome could not play this file. Send the details below in the chat so it can be fixed.',
+          file, `first try: ${why}\nsecond try: ${second}\ncodecs: ${codecs}`);
+        throw new Error('This video will not open yet.');
+      }
+    }
+    if (id !== loadId) return;
+    status('Reading the sound…');
+    let sound = null;
+    try {
+      const ac = new AudioContext();
+      try { sound = await ac.decodeAudioData(bytes || await file.arrayBuffer()); } finally { ac.close(); }
+    } catch (e) {
+      showProblem('The picture opened but the sound could not be read, so silence removal and captions are off for this video.', file, 'audio: ' + e.message);
+    }
+    if (id !== loadId) return;
+    duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : sound?.duration || 0;
+    if (!duration) throw new Error('Could not work out the video length.');
+    if (sound) {
+      const off = new OfflineAudioContext(1, Math.ceil(sound.duration * 16000), 16000);
+      const src = off.createBufferSource(); src.buffer = sound; src.connect(off.destination); src.start();
+      samples = (await off.startRendering()).getChannelData(0);
+      for (let i = 0; i < samples.length; i += 320) { // 20 ms windows
+        let sum = 0; const n = Math.min(320, samples.length - i);
+        for (let j = 0; j < n; j++) sum += samples[i + j] ** 2;
+        levels.push(Math.sqrt(sum / n));
+      }
+    }
+    if (id !== loadId) return;
+    fileKey = `cutcap:${file.name}:${file.size}`;
+    const saved = store.get(fileKey);
+    findSilences();
+    if (saved) {
+      words = saved.words || []; manual = saved.manual || [];
+      if (saved.segments?.length) segments = saved.segments;
+      focus = saved.focus || null; $('titleText').value = saved.title || ''; keepCache = null;
+    }
+    $('start').hidden = true; $('newVideo').hidden = false; $('editor').hidden = false;
+    sizeCanvas(); renderAll();
+    video.currentTime = 0.01;
+    if (words.length) status('Your earlier edits for this video are back.');
+    else transcribe();
+  } catch (err) { if (id === loadId) status(err.message); }
+}
+document.querySelectorAll('.file').forEach(i => i.onchange = () => { const f = i.files[0]; i.value = ''; if (f) load(f); });
+
+/* ---------- cuts ---------- */
+function findSilences() {
+  segments = []; keepCache = null;
+  const sorted = [...levels].sort((a, b) => a - b);
+  const limit = (sorted[Math.floor(sorted.length * 0.95)] || 0) * val('sens');
+  const min = val('minGap'), pad = val('pad');
+  let start = null, at = 0;
+  for (let i = 0; i <= levels.length && levels.length; i++) {
+    const quiet = i < levels.length && levels[i] <= limit;
+    if (quiet && start === null) start = i * 0.02;
+    if (!quiet && start !== null) {
+      const end = Math.min(i * 0.02, duration);
+      const a = start < 0.05 ? 0 : start + pad, b = end > duration - 0.05 ? duration : end - pad;
+      if (end - start >= min && b - a > 0.08) {
+        if (a > at) segments.push({ s: at, e: a, quiet: false, cut: false });
+        segments.push({ s: a, e: b, quiet: true, cut: true });
+        at = b;
+      }
+      start = null;
+    }
+  }
+  if (at < duration) segments.push({ s: at, e: duration, quiet: false, cut: false });
+}
+function keepRanges() {
+  if (keepCache) return keepCache;
+  const cuts = [...segments.filter(x => x.cut), ...manual, ...words.filter(w => w.cut)].sort((a, b) => a.s - b.s);
+  const out = [];
+  let at = 0;
+  for (const c of cuts) {
+    if (c.s - at > 0.08) out.push([at, Math.min(c.s, duration)]);
+    at = Math.max(at, c.e);
+  }
+  if (duration - at > 0.08) out.push([at, duration]);
+  keepCache = out;
+  return out;
+}
+const finalLength = () => keepRanges().reduce((t, [a, b]) => t + b - a, 0) / val('speed');
+function changed() {
+  keepCache = null;
+  if (fileKey && duration) store.set(fileKey, { words, manual, segments, focus, title: $('titleText').value });
+  $('times').textContent = clock(duration) + ' → ' + clock(finalLength());
+  drawTimeline(); draw();
+}
+function renderSegments() {
+  $('segments').replaceChildren(...segments.map(seg => el('button', {
+    textContent: (seg.quiet ? 'pause ' : 'talk ') + clock(seg.s) + ' · ' + (seg.e - seg.s).toFixed(1) + 's',
+    className: seg.cut ? 'cut' : '',
+    onclick: () => { stop(); seg.cut = !seg.cut; video.currentTime = seg.s + 0.01; renderSegments(); changed(); }
+  })));
+  $('manual').replaceChildren(...manual.map((m, i) => el('button', {
+    textContent: `removed ${m.s.toFixed(1)}s–${m.e.toFixed(1)}s (tap to undo)`, className: 'cut',
+    onclick: () => { stop(); manual.splice(i, 1); renderSegments(); changed(); }
+  })));
+}
+function resilence() { stop(); findSilences(); renderSegments(); changed(); }
+['minGap', 'sens', 'pad'].forEach(id => $(id).onchange = resilence);
+$('cutPresets').onclick = e => {
+  if (!e.target.dataset.v) return;
+  [$('minGap').value, $('sens').value, $('pad').value] = e.target.dataset.v.split(',');
+  resilence();
+};
+$('markIn').onclick = () => { stop(); mark = video.currentTime; $('markOut').disabled = false; status('Start marked at ' + mark.toFixed(1) + 's. Now tap where it ends.'); drawTimeline(); };
+$('markOut').onclick = () => {
+  stop();
+  const a = Math.min(mark, video.currentTime), b = Math.max(mark, video.currentTime);
+  if (b - a < 0.1) return status('Tap a later point on the timeline first.');
+  manual.push({ s: a, e: b }); mark = null; $('markOut').disabled = true; status('Removed.');
+  renderSegments(); changed();
+};
+$('speed').onchange = () => { stop(); changed(); };
+
+/* ---------- timeline ---------- */
+function drawTimeline() {
+  const w = line.width = line.clientWidth * 2, h = line.height = 92, c = line.getContext('2d');
+  if (!w || !duration) return;
+  const keep = keepRanges();
+  let peak = 0.001; for (const v of levels) if (v > peak) peak = v;
+  for (let x = 0; x < w; x += 4) {
+    const t = x / w * duration, v = (levels[Math.floor(t / 0.02)] || 0) / peak;
+    c.fillStyle = keep.some(([a, b]) => t >= a && t < b) ? '#35d0ba' : '#ff6b6b';
+    const bar = Math.max(3, v * h * 0.9);
+    c.fillRect(x, (h - bar) / 2, 3, bar);
+  }
+  if (mark !== null) { c.fillStyle = '#ffd166'; c.fillRect(mark / duration * w - 2, 0, 4, h); }
+  c.fillStyle = '#fff'; c.fillRect(video.currentTime / duration * w - 2, 0, 4, h);
+}
+function scrub(e) {
+  const box = line.getBoundingClientRect();
+  stop(); video.currentTime = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)) * (duration - 0.05);
+}
+line.onpointerdown = e => { line.setPointerCapture(e.pointerId); scrub(e); };
+line.onpointermove = e => { if (e.buttons) scrub(e); };
+
+/* ---------- captions ---------- */
+const workerCode = `
+self.onmessage = async ({ data }) => {
+  try {
+    const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
+    env.allowLocalModels = false;
+    const files = {};
+    const asr = await pipeline('automatic-speech-recognition', data.model, {
+      device: 'wasm', dtype: 'q8',
+      progress_callback: p => {
+        if (p.status !== 'progress') return;
+        files[p.file] = [p.loaded, p.total];
+        const mb = Object.values(files).reduce((t, f) => t + f[0], 0) / 1e6;
+        self.postMessage({ note: 'Getting the caption model (first time only): ' + mb.toFixed(0) + ' MB' });
+      }
+    });
+    const words = [];
+    let rough = false;
+    for (let i = 0; i < data.pieces.length; i++) {
+      self.postMessage({ note: 'Writing captions: part ' + (i + 1) + ' of ' + data.pieces.length + '…' });
+      const { offset, audio } = data.pieces[i];
+      const length = audio.length / 16000;
+      let out;
+      if (!rough) {
+        try { out = await asr(audio, { return_timestamps: 'word' }); }
+        catch (err) { rough = true; }
+      }
+      if (rough) {
+        out = await asr(audio, { return_timestamps: true });
+        out.chunks = out.chunks.flatMap(c => {
+          const list = c.text.trim().split(/\\s+/), s = c.timestamp[0], e = c.timestamp[1] ?? length;
+          const each = (e - s) / list.length;
+          return list.map((text, n) => ({ text, timestamp: [s + n * each, s + (n + 1) * each] }));
+        });
+      }
+      for (const c of out.chunks) {
+        const s = c.timestamp[0], e = c.timestamp[1] ?? s + 0.4, text = c.text.trim();
+        if (text && s < length && !/^[\\[(*]/.test(text)) words.push({ text, s: offset + s, e: offset + Math.min(Math.max(e, s + 0.05), length), cut: false, hide: false });
+      }
+    }
+    self.postMessage({ words, rough });
+  } catch (err) { self.postMessage({ error: String(err && err.message || err) }); }
+};`;
+
+// split long audio at the quietest moment so words are not chopped in half
+function pieces() {
+  const out = [];
+  let from = 0;
+  while (from < levels.length) {
+    let to = levels.length;
+    if (to - from > 1450) {
+      let best = from + 1000;
+      for (let i = from + 1000; i < from + 1450; i++) if (levels[i] < levels[best]) best = i;
+      to = best;
+    }
+    if (levels.slice(from, to).some(v => v > 0.004)) out.push({ offset: from * 0.02, audio: samples.slice(from * 320, to * 320) });
+    from = to;
+  }
+  return out;
+}
+async function wake() { try { lock = await navigator.wakeLock.request('screen'); } catch {} }
+function sleep() { lock?.release().catch(() => {}); lock = null; }
+
+function transcribe() {
+  if (worker) { worker.terminate(); worker = null; }
+  const model = $('model').value;
+  if (!model || !samples) return status(samples ? 'Ready. Captions are off.' : 'Ready. No sound to caption.');
+  const list = pieces();
+  if (!list.length) return status('Ready. No speech was found.');
+  const end = () => { worker?.terminate(); worker = null; sleep(); renderWords(); };
+  const fail = msg => { end(); status('Captions failed: ' + msg + ' You can still cut, enhance and export. Try again from the Words tab.'); };
+  status('Starting captions…'); wake();
+  worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' })), { type: 'module' });
+  worker.onerror = () => fail('the caption engine could not start (check your internet).');
+  worker.onmessage = ({ data }) => {
+    if (data.note) status(data.note);
+    if (data.error) fail(data.error);
+    if (data.words) {
+      words = data.words.filter(w => w.s < duration).map(w => ({ ...w, e: Math.min(w.e, duration) }));
+      selected = -1; end(); changed();
+      status(!words.length ? 'No words were heard.' : data.rough ? 'Captions ready, but timing is approximate.' : 'Captions ready. Check the Words tab.');
+    }
+  };
+  worker.postMessage({ model, pieces: list });
+  renderWords();
+}
+$('retry').onclick = () => {
+  stop();
+  if (!$('model').value) $('model').value = 'onnx-community/whisper-tiny.en_timestamped';
+  words = []; selected = -1; changed(); transcribe();
+};
+
+const isFiller = w => FILLERS.test(w.text.replace(/[^a-z]/gi, ''));
+function renderWords() {
+  $('words').replaceChildren(...words.map((w, i) => el('button', {
+    textContent: w.text || '(empty)',
+    className: [w.cut || w.hide ? 'cut' : '', isFiller(w) ? 'filler' : '', i === selected ? 'sel' : ''].join(' '),
+    onclick: () => { stop(); selected = i; video.currentTime = w.s + Math.min(0.2, (w.e - w.s) / 2); renderWords(); }
+  })));
+  const w = words[selected];
+  $('wordTools').hidden = !w;
+  if (w) {
+    $('wordText').value = w.text;
+    $('wordCut').textContent = w.cut ? 'Put back in video' : 'Cut from video';
+    $('wordHide').textContent = w.hide ? 'Show caption' : 'Hide caption';
+  }
+  $('wordHelp').textContent = words.length ? 'Tap a word to fix or cut it. Yellow border = filler. Some um / uh may be missed.' : worker ? 'Captions are being made. Watch the message at the top.' : 'No captions yet.';
+  $('fillers').disabled = !words.some(isFiller);
+}
+$('wordText').oninput = e => { words[selected].text = e.target.value; $('words').children[selected].textContent = e.target.value || '(empty)'; changed(); };
+$('wordCut').onclick = () => { stop(); words[selected].cut = !words[selected].cut; renderWords(); changed(); };
+$('wordHide').onclick = () => { words[selected].hide = !words[selected].hide; renderWords(); changed(); };
+function nudge(d) { const w = words[selected]; w.s = Math.max(0, w.s + d); w.e = Math.max(w.s + 0.05, w.e + d); video.currentTime = w.s + 0.02; changed(); status('Word now starts at ' + w.s.toFixed(1) + 's.'); }
+$('earlier').onclick = () => nudge(-0.1);
+$('later').onclick = () => nudge(0.1);
+$('fillers').onclick = () => { stop(); words.forEach(w => { if (isFiller(w)) w.cut = true; }); renderWords(); changed(); };
+$('srt').onclick = () => {
+  const shown = words.filter(w => !w.cut && !w.hide);
+  if (!shown.length) return status('There are no captions to save.');
+  // times are moved to match the exported (cut) video
+  const keep = keepRanges(), speed = val('speed');
+  const moved = t => keep.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(t, b) - a), 0) / speed;
+  const stamp = t => new Date(Math.round(t * 1000)).toISOString().slice(11, 23).replace('.', ',');
+  const text = shown.map((w, i) => `${i + 1}\n${stamp(moved(w.s))} --> ${stamp(moved(w.e))}\n${w.text}\n`).join('\n');
+  el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: 'captions.srt' }).click();
+};
+
+/* ---------- picture ---------- */
+const glCanvas = document.createElement('canvas');
+const gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true });
+let program = null;
+function initGL() {
+  if (!gl) return;
+  const shader = (type, code) => { const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s); return s; };
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, 'attribute vec2 a;varying vec2 v;void main(){v=vec2(a.x+1.,1.-a.y)*.5;gl_Position=vec4(a,0,1);}'));
+  gl.attachShader(p, shader(gl.FRAGMENT_SHADER, `precision mediump float;varying vec2 v;uniform sampler2D t;uniform vec2 px;
+uniform float bright,contrast,sat,warm,sharp,smooth,vig;
+void main(){
+  vec3 c=texture2D(t,v).rgb, blur=vec3(0.), soft=c; float total=1.;
+  for(int i=0;i<8;i++){
+    float a=float(i)*.785398; vec2 d=vec2(cos(a),sin(a));
+    vec3 near=texture2D(t,v+d*px).rgb, far=texture2D(t,v+d*px*3.).rgb;
+    blur+=near;
+    float w1=max(0.,1.-distance(near,c)*5.), w2=max(0.,1.-distance(far,c)*5.);
+    soft+=near*w1+far*w2; total+=w1+w2;
+  }
+  blur/=8.;
+  vec3 o=mix(c,soft/total,smooth)+(c-blur)*sharp*1.6;
+  o*=bright; o=(o-.5)*contrast+.5;
+  o=mix(vec3(dot(o,vec3(.299,.587,.114))),o,sat);
+  o+=vec3(warm,warm*.25,-warm)*.18;
+  o*=1.-vig*smoothstep(.3,.75,distance(v,vec2(.5)));
+  gl_FragColor=vec4(clamp(o,0.,1.),1.);
+}`));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return;
+  gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(p, 'a'); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+  program = p;
+}
+initGL();
+glCanvas.addEventListener('webglcontextlost', e => { e.preventDefault(); program = null; });
+glCanvas.addEventListener('webglcontextrestored', () => { initGL(); draw(); });
+
+function sizeCanvas() {
+  const vw = video.videoWidth || 720, vh = video.videoHeight || 1280;
+  const shape = val('shape') || vw / vh;
+  const short = Math.min(val('quality'), Math.max(360, Math.min(vw, vh)));
+  const even = n => Math.round(n / 2) * 2;
+  view.width = even(shape >= 1 ? short * shape : short);
+  view.height = even(shape >= 1 ? short : short / shape);
+  const k = Math.min(1, val('quality') / Math.min(vw, vh));
+  glCanvas.width = even(vw * k); glCanvas.height = even(vh * k);
+}
+function enhanced() {
+  if (original || !program) return video;
+  gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
+  const set = (name, v) => gl.uniform1f(gl.getUniformLocation(program, name), v);
+  gl.uniform2f(gl.getUniformLocation(program, 'px'), 1 / glCanvas.width, 1 / glCanvas.height);
+  set('bright', val('bright') / 100); set('contrast', val('contrast') / 100); set('sat', val('sat') / 100);
+  set('warm', val('warm') / 100); set('sharp', val('sharp') / 100); set('smooth', val('smooth') / 100); set('vig', val('vignette') / 100);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  return glCanvas;
+}
+function captionAt(t) {
+  const per = val('count');
+  const list = words.filter(w => !w.cut && !w.hide && w.text);
+  const i = list.findIndex((w, n) => t >= w.s && t < Math.min(list[n + 1]?.s ?? duration, w.e + 0.35));
+  if (i < 0) return null;
+  const first = i - i % per;
+  return { group: list.slice(first, first + per), active: i - first, age: t - list[i].s };
+}
+
+/* ---------- camera ---------- */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = x => 0.5 - 0.5 * Math.cos(Math.PI * clamp(x, 0, 1));
+const WEIGHT = { Anton: 400, Bangers: 400, Montserrat: 900, Poppins: 800, 'Comic Neue': 700, 'system-ui': 900 };
+const fontStr = (f, s) => `${WEIGHT[f] || 700} ${s}px ${f === 'system-ui' ? 'system-ui' : '"' + f + '"'}, system-ui, sans-serif`;
+
+function layoutRect(W, H, aspect) {
+  if ($('layout').value !== 'card') return { x: 0, y: 0, w: W, h: H, card: false };
+  const w = W * 0.96, h = Math.min(w / (val('cardShape') || aspect), H * 0.8);
+  return { x: (W - w) / 2, y: clamp(H * val('cardY') / 100 - h / 2, 0, H - h), w, h, card: true };
+}
+function camera(sw, sh, rect, t) {
+  const kind = $('motion').value, keep = keepRanges();
+  let i = keep.findIndex(([a, b]) => t >= a && t < b + 0.05);
+  if (i < 0) i = 0;
+  const local = keep[i] ? Math.max(0, t - keep[i][0]) : 0, odd = i % 2 === 1;
+  const amt = val('pushAmt') / 100, alt = $('alt').checked, prog = ease(local / val('glide'));
+  let z = 1;
+  if (kind === 'push') z = 1.06 + amt * prog + (alt && odd ? amt * 0.7 : 0);
+  if (kind === 'punch') z = 1.06 + (odd || !alt ? amt * ease(local / 0.18) : 0);
+  const base = Math.max(rect.w / sw, rect.h / sh);
+  const cw = rect.w / (base * z), ch = rect.h / (base * z);
+  const bx = focus ? focus.x * sw : sw * val('frameX') / 100, by = sh / 2;
+  const fx = focus ? focus.x * sw : bx, fy = focus ? focus.y * sh : by;
+  const maxZ = 1.06 + amt * 1.7;
+  const lean = kind === 'off' ? 0 : val('drift') / 100 * clamp((z - 1) / (maxZ - 1), 0, 1);
+  let cx = bx + (fx - bx) * lean, cy = by + (fy - by) * lean;
+  if (kind !== 'off') cx += (odd ? -1 : 1) * (val('slide') / 100) * cw * (prog * 2 - 1);
+  cx = clamp(cx, cw / 2, sw - cw / 2); cy = clamp(cy, ch / 2, sh - ch / 2);
+  return { sx: cx - cw / 2, sy: cy - ch / 2, cw, ch, z };
+}
+
+/* ---------- drawing ---------- */
+function draw() {
+  if (!duration || video.readyState < 2) return;
+  const W = view.width, H = view.height;
+  hit.cap = hit.title = null;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (picking) return drawPicker(W, H);
+  const src = enhanced();
+  const [sw, sh] = src === video ? [video.videoWidth, video.videoHeight] : [src.width, src.height];
+  const rect = layoutRect(W, H, sw / sh), cam = camera(sw, sh, rect, video.currentTime);
+  ctx.save();
+  if (rect.card) { ctx.beginPath(); ctx.roundRect(rect.x, rect.y, rect.w, rect.h, W * 0.04); ctx.clip(); }
+  if (!original && !program) ctx.filter = `brightness(${val('bright')}%) contrast(${val('contrast')}%) saturate(${val('sat')}%)`;
+  ctx.drawImage(src, cam.sx, cam.sy, cam.cw, cam.ch, rect.x, rect.y, rect.w, rect.h);
+  ctx.restore();
+  if (original) return;
+  const ghost = mode === 'idle' && tab === 'style';
+  drawTitle(W, H, ghost);
+  const cap = $('showCaps').checked && captionAt(video.currentTime);
+  if (cap) drawCaption(cap, W, H, false);
+  else if (ghost) drawCaption({ group: [{ text: 'caption' }], active: 0, age: 1 }, W, H, true);
+}
+function drawPicker(W, H) {
+  const sw = video.videoWidth, sh = video.videoHeight, k = Math.min(W / sw, H / sh);
+  const dw = sw * k, dh = sh * k, dx = (W - dw) / 2, dy = (H - dh) / 2, u = Math.min(W, H);
+  pickMap = { dx, dy, dw, dh };
+  ctx.drawImage(video, dx, dy, dw, dh);
+  if (focus) {
+    ctx.lineWidth = u * 0.012; ctx.strokeStyle = '#35d0ba';
+    ctx.beginPath(); ctx.arc(dx + focus.x * dw, dy + focus.y * dh, u * 0.06, 0, 7); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(0,0,0,.7)'; ctx.fillRect(0, 0, W, u * 0.11);
+  ctx.fillStyle = '#fff'; ctx.font = `700 ${u * 0.05}px system-ui, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText("Tap the speaker's face", W / 2, u * 0.055);
+}
+function drawTitle(W, H, ghost) {
+  const text = $('titleText').value.trim() || (ghost ? 'YOUR TITLE HERE' : '');
+  if (!text) return;
+  const family = $('titleFont').value, size = Math.min(W, H) * val('titleSize') / 100, maxW = W * 0.88;
+  ctx.font = fontStr(family, size);
+  const lines = []; let cur = '';
+  for (const w of text.split(/\s+/)) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  lines.push(cur);
+  const lh = size * 1.2, top = H * val('titleY') / 100 - (lines.length - 1) * lh / 2;
+  ctx.save();
+  if (!$('titleText').value.trim()) ctx.globalAlpha = 0.5;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = $('titleColor').value;
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = size * 0.15;
+  lines.forEach((l, i) => ctx.fillText(l, W / 2, top + i * lh));
+  ctx.restore();
+  hit.title = { x: (W - maxW) / 2, y: top - lh / 2, w: maxW, h: lines.length * lh };
+}
+function drawCaption({ group, active, age }, W, H, ghost) {
+  const texts = group.map(w => $('caps').checked ? w.text.toUpperCase() : w.text);
+  const family = $('font').value;
+  let size = Math.min(W, H) * val('size') / 100;
+  ctx.font = fontStr(family, size);
+  let total = ctx.measureText(texts.join(' ')).width;
+  if (total > W * 0.9) { size *= W * 0.9 / total; ctx.font = fontStr(family, size); total = ctx.measureText(texts.join(' ')).width; }
+  const k = ghost ? 1 : Math.min(1, age / 0.12), anim = $('anim').value;
+  const cx = W * val('posX') / 100, cy = H * val('pos') / 100;
+  hit.cap = { x: cx - total / 2 - size * 0.3, y: cy - size * 0.8, w: total + size * 0.6, h: size * 1.6 };
+  ctx.save();
+  if (ghost) ctx.globalAlpha = 0.5;
+  ctx.translate(cx, cy + (anim === 'rise' ? (1 - k) * size * 0.5 : 0));
+  if (anim === 'pop') { const s = 0.72 + 0.28 * k + Math.sin(k * Math.PI) * 0.09; ctx.scale(s, s); }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  if ($('box').checked) {
+    ctx.fillStyle = $('outline').value;
+    ctx.beginPath(); ctx.roundRect(-total / 2 - size * 0.25, -size * 0.7, total + size * 0.5, size * 1.4, size * 0.2); ctx.fill();
+  }
+  const hi = /^#(f7de66|ffe135)$/i.test($('color').value) ? '#ffffff' : '#ffe135';
+  let x = -total / 2;
+  texts.forEach((text, i) => {
+    const fill = texts.length > 1 && i === active ? hi : $('color').value;
+    if ($('glow').checked) { ctx.shadowColor = fill; ctx.shadowBlur = size * 0.45; }
+    else if ($('shadow').checked) { ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = size * 0.14; ctx.shadowOffsetY = size * 0.06; }
+    if (val('stroke') && !$('box').checked) { ctx.lineWidth = size * val('stroke') / 100; ctx.strokeStyle = $('outline').value; ctx.strokeText(text, x, 0); }
+    ctx.fillStyle = fill; ctx.fillText(text, x, 0);
+    x += ctx.measureText(text + ' ').width;
+  });
+  ctx.restore();
+}
+
+/* ---------- touch on the picture: pick the face, drag text ---------- */
+const toCanvas = e => { const b = view.getBoundingClientRect(); return { x: (e.clientX - b.left) * view.width / b.width, y: (e.clientY - b.top) * view.height / b.height }; };
+const inside = (p, r) => r && p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+function focusInfo() { $('focusInfo').textContent = focus ? 'Face spot is set. The camera leans toward it.' : 'No face spot yet. The camera uses the middle of the picture.'; }
+view.addEventListener('pointerdown', e => {
+  const p = toCanvas(e);
+  if (picking && pickMap) {
+    focus = { x: clamp((p.x - pickMap.dx) / pickMap.dw, 0, 1), y: clamp((p.y - pickMap.dy) / pickMap.dh, 0, 1) };
+    picking = false; $('pick').textContent = 'Tap the face'; focusInfo(); changed(); return;
+  }
+  if (mode !== 'idle' || original) return;
+  const kind = inside(p, hit.cap) ? 'cap' : inside(p, hit.title) ? 'title' : null;
+  if (!kind) return;
+  drag = { kind, ox: kind === 'cap' ? p.x - view.width * val('posX') / 100 : 0, oy: p.y - view.height * val(kind === 'cap' ? 'pos' : 'titleY') / 100 };
+  view.setPointerCapture(e.pointerId); e.preventDefault();
+});
+view.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const p = toCanvas(e);
+  if (drag.kind === 'cap') { $('posX').value = clamp((p.x - drag.ox) / view.width * 100, 0, 100).toFixed(1); $('pos').value = clamp((p.y - drag.oy) / view.height * 100, 0, 100).toFixed(1); }
+  else $('titleY').value = clamp((p.y - drag.oy) / view.height * 100, 3, 45).toFixed(1);
+  saveSettings();
+});
+['pointerup', 'pointercancel'].forEach(n => view.addEventListener(n, () => { drag = null; }));
+$('pick').onclick = () => {
+  if (!video.videoWidth) return;
+  stop(); picking = !picking; $('pick').textContent = picking ? 'Cancel' : 'Tap the face'; draw();
+};
+$('pickReset').onclick = () => { focus = null; picking = false; $('pick').textContent = 'Tap the face'; focusInfo(); changed(); };
+
+/* ---------- style and look controls ---------- */
+const STYLES = {
+  example: { font: 'Montserrat', color: '#f7de66', outline: '#000000', stroke: 14, box: false, glow: false, shadow: true, anim: 'pop', size: 8.5, count: 1 },
+  classic: { font: 'Anton', color: '#ffffff', outline: '#000000', stroke: 18, box: false, glow: false, shadow: true, anim: 'pop', size: 11 },
+  yellow: { font: 'Montserrat', color: '#ffe135', outline: '#000000', stroke: 24, box: false, glow: false, shadow: true, anim: 'pop', size: 9 },
+  box: { font: 'Poppins', color: '#ffffff', outline: '#111111', stroke: 0, box: true, glow: false, shadow: false, anim: 'rise', size: 8 },
+  neon: { font: 'Bangers', color: '#5dffe6', outline: '#063a35', stroke: 10, box: false, glow: true, shadow: false, anim: 'pop', size: 11 },
+  clean: { font: 'Poppins', color: '#ffffff', outline: '#000000', stroke: 7, box: false, glow: false, shadow: false, anim: 'none', size: 8 }
+};
+const LOOKS = {
+  none: [100, 100, 100, 0, 0, 0, 0], crisp: [104, 112, 115, 0, 55, 0, 0], warm: [104, 106, 112, 28, 30, 10, 0],
+  cool: [102, 108, 105, -28, 30, 0, 0], film: [97, 120, 88, 8, 30, 0, 55], bw: [103, 122, 0, 0, 35, 0, 35]
+};
+const LOOK_IDS = ['bright', 'contrast', 'sat', 'warm', 'sharp', 'smooth', 'vignette'];
+function apply(values) {
+  for (const [id, v] of Object.entries(values)) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = v;
+  saveSettings(); loadFont(); updateSwatches();
+}
+$('stylePresets').onclick = e => { const p = STYLES[e.target.dataset.p]; if (p) apply(p); };
+$('looks').onclick = e => { const l = LOOKS[e.target.dataset.l]; if (l) apply(Object.fromEntries(LOOK_IDS.map((id, i) => [id, l[i]]))); };
+$('auto').onclick = () => {
+  if (video.readyState < 2) return;
+  const c = el('canvas', { width: 80, height: 80 }).getContext('2d', { willReadFrequently: true });
+  c.drawImage(video, 0, 0, 80, 80);
+  const d = c.getImageData(0, 0, 80, 80).data, lum = [];
+  for (let i = 0; i < d.length; i += 4) lum.push(d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114);
+  lum.sort((a, b) => a - b);
+  const mid = lum[lum.length >> 1], spread = lum[Math.floor(lum.length * 0.95)] - lum[Math.floor(lum.length * 0.05)];
+  const fit = (v, a, b) => Math.round(clamp(v, a, b));
+  apply({ bright: fit(100 + (118 - mid) * 0.2, 94, 122), contrast: fit(100 + (190 - spread) * 0.15, 100, 122), sat: 114, sharp: 40 });
+  status('Auto enhance set from the current frame.');
+};
+const kept = () => [...document.querySelectorAll('.keep')];
+function saveSettings() { store.set('cutcap:settings3', Object.fromEntries(kept().map(i => [i.id, i.type === 'checkbox' ? i.checked : i.value]))); draw(); }
+const old = store.get('cutcap:settings3');
+if (old) for (const i of kept()) if (i.id in old) i[i.type === 'checkbox' ? 'checked' : 'value'] = old[i.id];
+function layoutUI() { $('cardOpts').hidden = $('layout').value !== 'card'; }
+function loadFont() { Promise.all([$('font').value, $('titleFont').value].map(f => f === 'system-ui' ? 0 : document.fonts.load(fontStr(f, 40)))).then(draw, draw); }
+kept().forEach(i => i.addEventListener('input', () => { saveSettings(); if (i.id === 'font' || i.id === 'titleFont') loadFont(); updateSwatches(); }));
+['frameX', 'showCaps'].forEach(id => $(id).addEventListener('input', draw));
+$('titleText').addEventListener('input', changed);
+['shape', 'quality', 'layout', 'cardShape'].forEach(id => $(id).addEventListener('change', () => {
+  stop();
+  if (id === 'layout' && $('layout').value === 'card' && (val('shape') === 0 || val('shape') > 1)) $('shape').value = '0.5625';
+  layoutUI(); sizeCanvas(); saveSettings();
+}));
+const compare = on => { original = on; draw(); };
+$('compare').onpointerdown = () => compare(true);
+['pointerup', 'pointercancel', 'pointerleave'].forEach(n => $('compare').addEventListener(n, () => compare(false)));
+$('compare').oncontextmenu = e => e.preventDefault();
+
+const COLORS = ['#f7de66', '#ffe135', '#ffffff', '#ff3b3b', '#34d058', '#35d0ff', '#ff5fd2', '#ff9f1c', '#000000'];
+function updateSwatches() {
+  document.querySelectorAll('.sw').forEach(b => b.classList.toggle('on', b.dataset.c === $(b.dataset.for).value.toLowerCase()));
+}
+['color', 'outline', 'titleColor'].forEach(id => {
+  const row = el('div', { className: 'swatches' });
+  COLORS.forEach(c => row.append(el('button', {
+    type: 'button', className: 'sw', title: c, ariaLabel: 'Color ' + c,
+    onclick: () => { $(id).value = c; saveSettings(); updateSwatches(); }
+  })));
+  [...row.children].forEach((b, n) => { b.style.background = COLORS[n]; b.dataset.c = COLORS[n]; b.dataset.for = id; });
+  $(id).closest('label').after(row);
+});
+
+$('tabs').onclick = e => {
+  const t = e.target.dataset.tab;
+  if (!t) return;
+  tab = t; picking = false; $('pick').textContent = 'Tap the face';
+  for (const b of $('tabs').children) b.classList.toggle('on', b === e.target);
+  document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== t);
+  draw();
+};
+function renderAll() { renderSegments(); renderWords(); focusInfo(); changed(); }
+layoutUI(); updateSwatches(); loadFont();
+
+/* ---------- sound ---------- */
+function setupAudio() {
+  if (audio) return;
+  const ac = new AudioContext();
+  const src = ac.createMediaElementSource(video);
+  const high = new BiquadFilterNode(ac, { type: 'highpass', frequency: 90 });
+  const comp = new DynamicsCompressorNode(ac, { threshold: -24, ratio: 4, attack: 0.005, release: 0.2 });
+  const boost = new GainNode(ac, { gain: 1.5 });
+  const limit = new DynamicsCompressorNode(ac, { threshold: -3, knee: 0, ratio: 20, attack: 0.002, release: 0.1 });
+  const gate = new GainNode(ac), musicGain = new GainNode(ac);
+  const out = ac.createMediaStreamDestination();
+  high.connect(comp).connect(boost).connect(limit);
+  for (const n of [gate, musicGain]) { n.connect(ac.destination); n.connect(out); }
+  audio = { ac, src, high, limit, gate, musicGain, out };
+  routeVoice(); connectMusic();
+}
+function routeVoice() {
+  if (!audio) return;
+  audio.src.disconnect(); audio.limit.disconnect();
+  if ($('voice').checked) { audio.src.connect(audio.high); audio.limit.connect(audio.gate); }
+  else audio.src.connect(audio.gate);
+}
+$('voice').addEventListener('change', routeVoice);
+function connectMusic() {
+  if (!audio || !music) return;
+  if (!music.node) { music.node = audio.ac.createMediaElementSource(music.el); music.node.connect(audio.musicGain); }
+  audio.musicGain.gain.value = val('musicVol') / 100;
+}
+$('musicFile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  stop(); music?.node?.disconnect();
+  music = { el: new Audio(URL.createObjectURL(f)), node: null };
+  music.el.loop = true; $('noMusic').hidden = false; connectMusic(); status('Music added. Use music you are allowed to use.');
+};
+$('noMusic').onclick = () => { stop(); music?.node?.disconnect(); music = null; $('noMusic').hidden = true; };
+$('musicVol').oninput = () => { if (audio) audio.musicGain.gain.value = val('musicVol') / 100; };
+
+/* ---------- playback and export ---------- */
+function jump(time) {
+  return new Promise(ok => {
+    if (!video.seeking && Math.abs(video.currentTime - time) < 0.01) return ok();
+    video.addEventListener('seeked', ok, { once: true });
+    video.currentTime = time;
+  });
+}
+const frame = () => new Promise(requestAnimationFrame);
+
+async function run(kind) {
+  const keep = keepRanges();
+  if (!keep.length) return status('Everything is cut. Put something back first.');
+  setupAudio(); await audio.ac.resume();
+  const mine = ++token;
+  mode = kind;
+  let index = 0, from = keep[0][0];
+  if (kind === 'preview') {
+    const here = video.currentTime, found = keep.findIndex(r => here < r[1] - 0.1);
+    index = Math.max(found, 0);
+    from = found < 0 ? keep[0][0] : Math.max(here, keep[index][0]);
+    $('play').textContent = 'Pause';
+  }
+  if (music) music.el.currentTime = 0;
+  video.playbackRate = val('speed');
+  for (let first = true; index < keep.length; index++, first = false) {
+    await jump(first ? from : keep[index][0]);
+    if (mine !== token) return;
+    draw();
+    if (first && kind === 'export') startRecorder();
+    await video.play();
+    if (mine !== token) return;
+    music?.el.play().catch(() => {});
+    audio.gate.gain.value = 1;
+    if (rec?.state === 'paused') rec.resume();
+    while (video.currentTime < keep[index][1] && !video.ended) {
+      await frame();
+      if (mine !== token) return;
+      draw(); drawTimeline();
+      if (kind === 'export') {
+        const done = (keep.slice(0, index).reduce((t, [a, b]) => t + b - a, 0) + video.currentTime - keep[index][0]) / val('speed') / finalLength();
+        $('bar').value = done; status('Exporting… ' + Math.min(100, Math.round(done * 100)) + '%');
+      }
+    }
+    if (rec?.state === 'recording') rec.pause();
+    audio.gate.gain.value = 0;
+    video.pause(); music?.el.pause();
+  }
+  if (rec) { rec.resume(); rec.stop(); rec = null; }
+  stop();
+}
+function startRecorder() {
+  const types = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  const type = types.find(t => MediaRecorder.isTypeSupported(t));
+  const stream = new MediaStream([...view.captureStream(30).getVideoTracks(), ...audio.out.stream.getAudioTracks()]);
+  const parts = [];
+  const r = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: val('quality') === 1080 ? 10e6 : 6e6, audioBitsPerSecond: 128000 });
+  r.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+  r.onstop = () => {
+    stream.getVideoTracks().forEach(t => t.stop());
+    if (r.cancelled) return;
+    const kind = r.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    resultFile = new File(parts, 'cutcap-' + Date.now() + '.' + kind, { type: 'video/' + kind });
+    URL.revokeObjectURL(resultUrl); resultUrl = URL.createObjectURL(resultFile);
+    $('result').src = resultUrl; $('result').hidden = false;
+    Object.assign($('download'), { href: resultUrl, download: resultFile.name, hidden: false });
+    $('share').hidden = !navigator.canShare?.({ files: [resultFile] });
+    status('Done. Watch it below, then save it. Format: ' + kind.toUpperCase() + '.');
+    $('result').scrollIntoView({ behavior: 'smooth', block: 'end' });
+  };
+  r.start(1000);
+  rec = r;
+}
+function stop() {
+  token++;
+  if (rec) { rec.cancelled = true; rec.stop(); rec = null; status('Export cancelled.'); }
+  if (mode === 'export') sleep();
+  mode = 'idle';
+  video.pause(); music?.el.pause();
+  if (audio) audio.gate.gain.value = 1;
+  $('play').textContent = 'Play';
+  $('export').textContent = 'Export video';
+  $('bar').hidden = true;
+}
+$('play').onclick = () => mode === 'idle' ? run('preview').catch(e => { stop(); status('Could not play: ' + e.message); }) : stop();
+$('export').onclick = async () => {
+  if (mode === 'export') return stop();
+  stop(); picking = false;
+  if (!window.MediaRecorder || !view.captureStream) return status('This browser cannot export. Use Chrome.');
+  if (worker && !confirm('Captions are still being made. Export without them?')) return;
+  sizeCanvas();
+  $('result').hidden = $('download').hidden = $('share').hidden = true;
+  $('export').textContent = 'Cancel export'; $('bar').hidden = false; $('bar').value = 0;
+  window.scrollTo({ top: 0 });
+  await wake();
+  run('export').catch(e => { stop(); status('Export failed: ' + e.message); });
+};
+$('share').onclick = () => navigator.share({ files: [resultFile] }).catch(() => {});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && mode !== 'idle') { const was = mode; stop(); if (was === 'export') status('Export stopped because you left the screen. Export again.'); }
+});
+video.addEventListener('seeked', () => { if (mode === 'idle') { draw(); drawTimeline(); } });
+addEventListener('resize', drawTimeline);
+</script>
+</body>
+</html>
